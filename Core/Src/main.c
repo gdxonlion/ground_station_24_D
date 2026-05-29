@@ -74,8 +74,7 @@ int main(void)
 
   /* MCU Configuration--------------------------------------------------------*/
 
-  /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
-  HAL_Init();
+  /* Reset of all peripherals, Initializes the Flash interface and the Systick. */  HAL_Init();
 
   /* USER CODE BEGIN Init */
 
@@ -98,12 +97,8 @@ int main(void)
   /* 初始化地面站业务 */
   GS_Init();
 
-  /* 初始化UART驱动(IDLE+DMA+环形缓冲区) */
-  UartDriver_InitAll();
-
-  printf("\r\n===== Ground Station 24D =====\r\n");
-  printf("Mode 1: recv drone IDs via USART1\r\n");
-  printf("USART2: display cmds + mode switch\r\n");
+  /* 启动串口DMA空闲中断接收 */
+  usart_rx_init();
 
   /* USER CODE END 2 */
 
@@ -115,12 +110,19 @@ int main(void)
     
     /* USER CODE BEGIN 3 */
 
-    /*
-     * 所有数据处理均在回调中完成:
-     * - USART1接收 → HAL_UARTEx_RxEventCallback → GS_ProcessUart1Rx()
-     * - USART2接收 → HAL_UARTEx_RxEventCallback → GS_ProcessUart2Rx()
-     * 主循环无需轮询
-     */
+    /* ---- 处理USART1接收数据(QR编号) ---- */
+    if (usart1_rx_flag != 0U)
+    {
+      usart1_rx_flag = 0U;
+      GS_ProcessUart1Rx(usart1_rx_dma_buf, usart1_rx_len);
+    }
+
+    /* ---- 处理USART2接收数据(命令帧) ---- */
+    if (usart2_rx_flag != 0U)
+    {
+      usart2_rx_flag = 0U;
+      GS_ProcessUart2Rx(usart2_rx_dma_buf, usart2_rx_len);
+    }
   }
   /* USER CODE END 3 */
 }
@@ -165,18 +167,6 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
-
-/**
-  * @brief  UART接收事件回调函数(重写HAL弱函数)
-  * @note   当IDLE空闲中断或DMA传输完成时由HAL库自动调用
-  *         在此将数据写入环形缓冲区并重启DMA接收
-  * @param  huart UART句柄指针
-  * @param  Size  本次接收到的数据长度
-  */
-void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
-{
-  UartDriver_RxEventCallback(huart, Size);
-}
 
 /* USER CODE END 4 */
 

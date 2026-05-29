@@ -74,7 +74,8 @@ int main(void)
 
   /* MCU Configuration--------------------------------------------------------*/
 
-  /* Reset of all peripherals, Initializes the Flash interface and the Systick. */  HAL_Init();
+  /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
+  HAL_Init();
 
   /* USER CODE BEGIN Init */
 
@@ -100,6 +101,7 @@ int main(void)
   /* 启动串口DMA空闲中断接收 */
   usart_rx_init();
 
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -107,7 +109,7 @@ int main(void)
   while (1)
   {
     /* USER CODE END WHILE */
-    
+
     /* USER CODE BEGIN 3 */
 
     /* ---- 处理USART1接收数据(QR编号) ---- */

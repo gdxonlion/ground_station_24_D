@@ -134,8 +134,8 @@ void GS_ProcessUart1Rx(const uint8_t *data, uint16_t len)
 
         if (found >= 0)
         {
-            /* 发送显示指令到USART2 */
-            send_display_cmd((uint8_t)found, id);
+            /* mode2: 固定发送到n0 */
+            send_display_cmd(0U, id);
 
             /* 通过USART1发送该点对应的坐标: "x, y, z\r\n" */
             n = snprintf(coord_buf, sizeof(coord_buf), "%d, %d, %d\r\n",
@@ -268,6 +268,10 @@ static void parse_cmd_byte(uint8_t byte)
                 break;
             case 0x02U:
                 s_gs.mode = GS_MODE_2;
+                break;
+            case 0x09U:
+                /* 完全重置: 重新初始化所有状态 */
+                GS_Init();
                 break;
             default:
                 break;

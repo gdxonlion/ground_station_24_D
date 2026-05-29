@@ -2,7 +2,8 @@
   ******************************************************************************
   * @file    uart_driver.h
   * @brief   UART驱动模块头文件
-  * @note    基于串口空闲中断 + DMA接收 + 环形缓冲区
+  * @note    基于HAL_UARTEx_ReceiveToIdle_DMA + HAL_UARTEx_RxEventCallback回调
+  *          接收数据自动存入环形缓冲区，无需主循环轮询
   *          支持USART1和USART2双通道独立收发
   *          提供printf重定向到USART1功能
   ******************************************************************************
@@ -20,7 +21,7 @@ extern "C" {
 
 /* ======================== 用户配置区 ======================== */
 
-/** UART接收DMA缓冲区大小(根据实际需求调整) */
+/** UART接收DMA缓冲区大小 */
 #define UART1_RX_DMA_BUF_SIZE    256U
 #define UART2_RX_DMA_BUF_SIZE    256U
 
@@ -36,22 +37,21 @@ extern "C" {
 typedef enum {
     UART_CH_1 = 0U,    /**< USART1通道 */
     UART_CH_2 = 1U,    /**< USART2通道 */
-    UART_CH_NUM        /**< 通道数量(仅用于数组大小) */
+    UART_CH_NUM        /**< 通道数量 */
 } UartChannel_e;
 
 /**
- * @brief UART驱动句柄结构体(每个UART通道一个实例)
+ * @brief UART驱动句柄结构体
  */
 typedef struct {
     UART_HandleTypeDef  *huart;         /**< HAL库UART句柄指针 */
-    DMA_HandleTypeDef   *hdma_rx;       /**< HAL库DMA接收句柄指针 */
 
     uint8_t             *rx_dma_buf;    /**< DMA接收缓冲区指针 */
     uint16_t            rx_dma_buf_size;/**< DMA接收缓冲区大小 */
 
     RingBuf_t           rx_ringbuf;     /**< 接收环形缓冲区 */
-    uint16_t            last_dma_pos;   /**< 上次处理的DMA位置(用于空闲中断计算) */
 
+    volatile uint8_t    rx_flag;        /**< 接收完成标志(回调中置1) */
     uint8_t             is_initialized; /**< 初始化标志 */
 } UartDriver_t;
 
@@ -59,15 +59,25 @@ typedef struct {
 
 /**
  * @brief  初始化所有UART驱动(USART1 + USART2)
- * @note   在MX_USARTx_UART_Init()之后调用
+ * @note   在MX_USARTx_UART_Init()和MX_DMA_Init()之后调用
+ *         使用HAL_UARTEx_ReceiveToIdle_DMA启动接收，禁用半传输中断
  */
 void UartDriver_InitAll(void);
 
 /**
- * @brief  UART空闲中断处理函数(在ISR中调用)
- * @param  channel UART通道号
+ * @brief  UART接收事件回调处理(由HAL_UARTEx_RxEventCallback调用)
+ * @param  huart UART句柄指针
+ * @param  Size  本次接收到的数据长度
  */
-void UartDriver_IdleIRQHandler(UartChannel_e channel);
+void UartDriver_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size);
+
+/**
+ * @brief  查询指定UART通道是否有新数据到达
+ * @param  channel UART通道号
+ * @retval 1有新数据, 0无新数据
+ * @note   读取后会自动清除标志
+ */
+uint8_t UartDriver_IsRxReady(UartChannel_e channel);
 
 /**
  * @brief  从指定UART通道读取接收到的数据
@@ -95,17 +105,11 @@ uint16_t UartDriver_Available(UartChannel_e channel);
 HAL_StatusTypeDef UartDriver_Send(UartChannel_e channel, const uint8_t *data, uint16_t len);
 
 /**
- * @brief  通过USART1发送字符串(阻塞方式)
+ * @brief  通过指定UART通道发送字符串(阻塞方式)
+ * @param  channel UART通道号
  * @param  str 待发送的字符串(以'\0'结尾)
  */
 void UartDriver_SendString(UartChannel_e channel, const char *str);
-
-/**
- * @brief  printf重定向底层实现 - 选择输出到USART1
- * @param  ch 待发送的字符
- * @retval 发送的字符
- */
-int UartDriver_PutChar(int ch);
 
 #ifdef __cplusplus
 }

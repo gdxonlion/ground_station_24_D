@@ -25,6 +25,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "uart_driver.h"
+#include "ground_station.h"
 #include <stdio.h>
 /* USER CODE END Includes */
 
@@ -94,14 +95,15 @@ int main(void)
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
 
+  /* 初始化地面站业务 */
+  GS_Init();
+
   /* 初始化UART驱动(IDLE+DMA+环形缓冲区) */
   UartDriver_InitAll();
 
-  /* 通过USART1发送启动信息(printf重定向到USART1) */
   printf("\r\n===== Ground Station 24D =====\r\n");
-  printf("USART1: Debug Port (printf)\r\n");
-  printf("USART2: Data Port\r\n");
-  printf("System Clock: %lu MHz\r\n", HAL_RCC_GetSysClockFreq() / 1000000UL);
+  printf("Mode 1: recv drone IDs via USART1\r\n");
+  printf("USART2: display cmds + mode switch\r\n");
 
   /* USER CODE END 2 */
 
@@ -113,44 +115,12 @@ int main(void)
     
     /* USER CODE BEGIN 3 */
 
-    /* ---- 处理USART1接收数据 ---- */
-    if (UartDriver_Available(UART_CH_1) > 0U)
-    {
-      uint8_t buf1[128];
-      uint16_t len1;
-
-      len1 = UartDriver_Read(UART_CH_1, buf1, sizeof(buf1));
-      if (len1 > 0U)
-      {
-        /* 回显到USART1 */
-        UartDriver_Send(UART_CH_1, buf1, len1);
-
-        /* 调试打印收到的数据长度 */
-        printf("[UART1] recv %u bytes\r\n", len1);
-      }
-    }
-
-    /* ---- 处理USART2接收数据 ---- */
-    if (UartDriver_Available(UART_CH_2) > 0U)
-    {
-      uint8_t buf2[128];
-      uint16_t len2;
-
-      len2 = UartDriver_Read(UART_CH_2, buf2, sizeof(buf2));
-      if (len2 > 0U)
-      {
-        /* 将USART2收到的数据转发到USART1(调试用) */
-        printf("[UART2] recv %u bytes: ", len2);
-        UartDriver_Send(UART_CH_1, buf2, len2);
-        printf("\r\n");
-
-        /* 回显到USART2 */
-        UartDriver_Send(UART_CH_2, buf2, len2);
-      }
-    }
-
-    /* 短暂延时，避免CPU占用过高 */
-    HAL_Delay(1);
+    /*
+     * 所有数据处理均在回调中完成:
+     * - USART1接收 → HAL_UARTEx_RxEventCallback → GS_ProcessUart1Rx()
+     * - USART2接收 → HAL_UARTEx_RxEventCallback → GS_ProcessUart2Rx()
+     * 主循环无需轮询
+     */
   }
   /* USER CODE END 3 */
 }
@@ -195,6 +165,18 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
+
+/**
+  * @brief  UART接收事件回调函数(重写HAL弱函数)
+  * @note   当IDLE空闲中断或DMA传输完成时由HAL库自动调用
+  *         在此将数据写入环形缓冲区并重启DMA接收
+  * @param  huart UART句柄指针
+  * @param  Size  本次接收到的数据长度
+  */
+void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
+{
+  UartDriver_RxEventCallback(huart, Size);
+}
 
 /* USER CODE END 4 */
 

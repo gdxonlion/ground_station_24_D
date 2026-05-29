@@ -2,13 +2,15 @@
   ******************************************************************************
   * @file    uart_driver.c
   * @brief   UART驱动模块实现
-  * @note    基于串口空闲中断 + DMA接收 + 环形缓冲区
-  *          支持USART1和USART2双通道独立收发
-  *          提供printf重定向(通过__io_putchar)
+  * @note    使用HAL_UARTEx_ReceiveToIdle_DMA接收 + HAL_UARTEx_RxEventCallback回调
+  *          接收完成自动存入环形缓冲区，回调后自动重启DMA接收
+  *          禁用DMA半传输中断，仅响应IDLE空闲中断和完整传输中断
+  *          printf通过__io_putchar重定向到USART1
   ******************************************************************************
   */
 
 #include "uart_driver.h"
+#include "ground_station.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -26,159 +28,160 @@ static uint8_t s_uart1_ringbuf_data[UART1_RING_BUF_SIZE];
 /** USART2 环形缓冲区数据存储 */
 static uint8_t s_uart2_ringbuf_data[UART2_RING_BUF_SIZE];
 
-/** UART驱动实例数组, 每个通道一个 */
+/** UART驱动实例数组 */
 static UartDriver_t s_uart_drv[UART_CH_NUM];
 
-/* ==================== 外部变量 ==================== */
+/* ==================== 内部函数声明 ==================== */
 
-/* usart.c中定义的DMA句柄 */
-extern DMA_HandleTypeDef hdma_usart1_rx;
-extern DMA_HandleTypeDef hdma_usart2_rx;
-
-/* ==================== 内联辅助函数 ==================== */
-
-/**
- * @brief  获取指定通道的驱动句柄指针
- * @param  channel UART通道号
- * @retval 驱动句柄指针, NULL表示参数错误
- */
-static inline UartDriver_t *get_driver(UartChannel_e channel)
-{
-    if (channel >= UART_CH_NUM)
-    {
-        return NULL;
-    }
-    return &s_uart_drv[channel];
-}
+static void restart_dma_receive(UartChannel_e channel);
 
 /* ==================== 初始化 ==================== */
 
 /**
  * @brief  初始化所有UART驱动
  * @note   必须在MX_USARTx_UART_Init()和MX_DMA_Init()之后调用
- *         DMA接收在初始化后立即启动，等待空闲中断触发数据搬运
+ *         使用HAL_UARTEx_ReceiveToIdle_DMA启动接收
+ *         禁用DMA半传输中断(DMA_IT_HT)，仅响应IDLE和TC中断
  */
 void UartDriver_InitAll(void)
 {
-    /* ---- USART1 初始化 ---- */
-    s_uart_drv[UART_CH_1].huart          = &huart1;
-    s_uart_drv[UART_CH_1].hdma_rx       = &hdma_usart1_rx;
-    s_uart_drv[UART_CH_1].rx_dma_buf    = s_uart1_rx_dma_buf;
+    /* ---- USART1 ---- */
+    s_uart_drv[UART_CH_1].huart           = &huart1;
+    s_uart_drv[UART_CH_1].rx_dma_buf      = s_uart1_rx_dma_buf;
     s_uart_drv[UART_CH_1].rx_dma_buf_size = UART1_RX_DMA_BUF_SIZE;
-    s_uart_drv[UART_CH_1].last_dma_pos  = 0U;
+    s_uart_drv[UART_CH_1].rx_flag         = 0U;
+    s_uart_drv[UART_CH_1].is_initialized  = 0U;
 
     /* 初始化USART1环形缓冲区 */
     (void)RingBuf_Init(&s_uart_drv[UART_CH_1].rx_ringbuf,
                        s_uart1_ringbuf_data,
                        UART1_RING_BUF_SIZE);
 
-    /* 启动USART1 DMA接收(等待空闲中断) */
-    (void)HAL_UART_Receive_DMA(&huart1, s_uart1_rx_dma_buf, UART1_RX_DMA_BUF_SIZE);
-
-    /* 使能USART1空闲中断 */
-    __HAL_UART_ENABLE_IT(&huart1, UART_IT_IDLE);
+    /* 启动USART1 DMA接收(IDLE中断)并禁用半传输中断 */
+    (void)HAL_UARTEx_ReceiveToIdle_DMA(&huart1,
+                                        s_uart1_rx_dma_buf,
+                                        UART1_RX_DMA_BUF_SIZE);
+    __HAL_DMA_DISABLE_IT(huart1.hdmarx, DMA_IT_HT);
 
     s_uart_drv[UART_CH_1].is_initialized = 1U;
 
-    /* ---- USART2 初始化 ---- */
-    s_uart_drv[UART_CH_2].huart          = &huart2;
-    s_uart_drv[UART_CH_2].hdma_rx       = &hdma_usart2_rx;
-    s_uart_drv[UART_CH_2].rx_dma_buf    = s_uart2_rx_dma_buf;
+    /* ---- USART2 ---- */
+    s_uart_drv[UART_CH_2].huart           = &huart2;
+    s_uart_drv[UART_CH_2].rx_dma_buf      = s_uart2_rx_dma_buf;
     s_uart_drv[UART_CH_2].rx_dma_buf_size = UART2_RX_DMA_BUF_SIZE;
-    s_uart_drv[UART_CH_2].last_dma_pos  = 0U;
+    s_uart_drv[UART_CH_2].rx_flag         = 0U;
+    s_uart_drv[UART_CH_2].is_initialized  = 0U;
 
     /* 初始化USART2环形缓冲区 */
     (void)RingBuf_Init(&s_uart_drv[UART_CH_2].rx_ringbuf,
                        s_uart2_ringbuf_data,
                        UART2_RING_BUF_SIZE);
 
-    /* 启动USART2 DMA接收(等待空闲中断) */
-    (void)HAL_UART_Receive_DMA(&huart2, s_uart2_rx_dma_buf, UART2_RX_DMA_BUF_SIZE);
-
-    /* 使能USART2空闲中断 */
-    __HAL_UART_ENABLE_IT(&huart2, UART_IT_IDLE);
+    /* 启动USART2 DMA接收(IDLE中断)并禁用半传输中断 */
+    (void)HAL_UARTEx_ReceiveToIdle_DMA(&huart2,
+                                        s_uart2_rx_dma_buf,
+                                        UART2_RX_DMA_BUF_SIZE);
+    __HAL_DMA_DISABLE_IT(huart2.hdmarx, DMA_IT_HT);
 
     s_uart_drv[UART_CH_2].is_initialized = 1U;
 }
 
-/* ==================== 空闲中断处理 ==================== */
+/* ==================== 内部函数 ==================== */
 
 /**
- * @brief  UART空闲中断处理函数
- * @note   当检测到总线空闲时，计算DMA已接收的数据量，搬入环形缓冲区
- *         必须在USARTx_IRQHandler()中调用
+ * @brief  重启DMA接收(在回调结束后调用)
  * @param  channel UART通道号
  */
-void UartDriver_IdleIRQHandler(UartChannel_e channel)
+static void restart_dma_receive(UartChannel_e channel)
 {
     UartDriver_t *drv;
-    uint32_t dma_remain;
-    uint16_t recv_len;
-    uint16_t current_pos;
 
-    drv = get_driver(channel);
-    if ((drv == NULL) || (drv->is_initialized == 0U))
+    if (channel >= UART_CH_NUM)
     {
         return;
     }
 
-    /* 检查是否为空闲中断 */
-    if (__HAL_UART_GET_FLAG(drv->huart, UART_FLAG_IDLE) == RESET)
+    drv = &s_uart_drv[channel];
+    if (drv->is_initialized == 0U)
     {
         return;
     }
 
-    /* 清除空闲中断标志(先读SR再读DR) */
-    (void)drv->huart->Instance->SR;
-    (void)drv->huart->Instance->DR;
+    /* 重新启动DMA接收 */
+    (void)HAL_UARTEx_ReceiveToIdle_DMA(drv->huart,
+                                        drv->rx_dma_buf,
+                                        drv->rx_dma_buf_size);
 
-    /* 获取DMA剩余未传输的数据量 */
-    dma_remain = __HAL_DMA_GET_COUNTER(drv->hdma_rx);
+    /* 再次禁用半传输中断 */
+    __HAL_DMA_DISABLE_IT(drv->huart->hdmarx, DMA_IT_HT);
+}
 
-    /* 计算当前DMA写入位置 */
-    current_pos = drv->rx_dma_buf_size - (uint16_t)dma_remain;
+/* ==================== 回调处理 ==================== */
 
-    /* 计算本次接收的数据长度 */
-    if (current_pos >= drv->last_dma_pos)
+/**
+ * @brief  UART接收事件回调处理
+ * @note   在HAL_UARTEx_RxEventCallback中被调用
+ *         HAL库在IDLE空闲中断或DMA传输完成时触发此回调
+ *         回调中将DMA缓冲区数据写入环形缓冲区，然后重启DMA接收
+ * @param  huart UART句柄指针
+ * @param  Size  本次接收到的数据长度
+ */
+void UartDriver_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
+{
+    UartChannel_e channel;
+
+    /* 识别是哪个UART通道 */
+    if (huart->Instance == USART1)
     {
-        recv_len = current_pos - drv->last_dma_pos;
+        channel = UART_CH_1;
+    }
+    else if (huart->Instance == USART2)
+    {
+        channel = UART_CH_2;
     }
     else
     {
-        /* DMA发生了循环回绕 */
-        recv_len = drv->rx_dma_buf_size - drv->last_dma_pos + current_pos;
+        return;
     }
 
-    /* 如果有数据，写入环形缓冲区 */
-    if (recv_len > 0U)
+    /* 将DMA缓冲区中的数据写入环形缓冲区 */
+    if (Size > 0U)
     {
-        if (drv->last_dma_pos + recv_len <= drv->rx_dma_buf_size)
-        {
-            /* 数据在DMA缓冲区中是连续的 */
-            (void)RingBuf_Write(&drv->rx_ringbuf,
-                                &drv->rx_dma_buf[drv->last_dma_pos],
-                                recv_len);
-        }
-        else
-        {
-            /* 数据跨越DMA缓冲区末尾，分两段写入 */
-            uint16_t first_part = drv->rx_dma_buf_size - drv->last_dma_pos;
-            uint16_t second_part = recv_len - first_part;
-
-            (void)RingBuf_Write(&drv->rx_ringbuf,
-                                &drv->rx_dma_buf[drv->last_dma_pos],
-                                first_part);
-            (void)RingBuf_Write(&drv->rx_ringbuf,
-                                &drv->rx_dma_buf[0],
-                                second_part);
-        }
+        (void)RingBuf_Write(&s_uart_drv[channel].rx_ringbuf,
+                            s_uart_drv[channel].rx_dma_buf,
+                            Size);
     }
 
-    /* 更新上次处理位置 */
-    drv->last_dma_pos = current_pos;
+    /* 直接在回调中处理业务数据(事件驱动，无需轮询) */
+    if (channel == UART_CH_1)
+    {
+        GS_ProcessUart1Rx(s_uart_drv[channel].rx_dma_buf, Size);
+    }
+    else if (channel == UART_CH_2)
+    {
+        GS_ProcessUart2Rx(s_uart_drv[channel].rx_dma_buf, Size);
+    }
+
+    /* 重启DMA接收，等待下一帧数据 */
+    restart_dma_receive(channel);
 }
 
-/* ==================== 数据读取 ==================== */
+/* ==================== 数据查询与读取 ==================== */
+
+/**
+ * @brief  查询指定UART通道是否有新数据到达
+ * @param  channel UART通道号
+ * @retval 1有新数据, 0无新数据
+ */
+uint8_t UartDriver_IsRxReady(UartChannel_e channel)
+{
+    if (channel >= UART_CH_NUM)
+    {
+        return 0U;
+    }
+
+    return s_uart_drv[channel].rx_flag;
+}
 
 /**
  * @brief  从指定UART通道读取数据
@@ -191,11 +194,19 @@ uint16_t UartDriver_Read(UartChannel_e channel, uint8_t *buf, uint16_t len)
 {
     UartDriver_t *drv;
 
-    drv = get_driver(channel);
-    if ((drv == NULL) || (buf == NULL) || (len == 0U))
+    if (channel >= UART_CH_NUM)
     {
         return 0U;
     }
+
+    drv = &s_uart_drv[channel];
+    if ((buf == NULL) || (len == 0U))
+    {
+        return 0U;
+    }
+
+    /* 清除接收标志 */
+    drv->rx_flag = 0U;
 
     return RingBuf_Read(&drv->rx_ringbuf, buf, len);
 }
@@ -209,8 +220,13 @@ uint16_t UartDriver_Available(UartChannel_e channel)
 {
     UartDriver_t *drv;
 
-    drv = get_driver(channel);
-    if ((drv == NULL) || (drv->is_initialized == 0U))
+    if (channel >= UART_CH_NUM)
+    {
+        return 0U;
+    }
+
+    drv = &s_uart_drv[channel];
+    if (drv->is_initialized == 0U)
     {
         return 0U;
     }
@@ -231,8 +247,13 @@ HAL_StatusTypeDef UartDriver_Send(UartChannel_e channel, const uint8_t *data, ui
 {
     UartDriver_t *drv;
 
-    drv = get_driver(channel);
-    if ((drv == NULL) || (data == NULL) || (len == 0U))
+    if (channel >= UART_CH_NUM)
+    {
+        return HAL_ERROR;
+    }
+
+    drv = &s_uart_drv[channel];
+    if ((data == NULL) || (len == 0U))
     {
         return HAL_ERROR;
     }
@@ -264,24 +285,14 @@ void UartDriver_SendString(UartChannel_e channel, const char *str)
 /* ==================== printf重定向 ==================== */
 
 /**
- * @brief  printf重定向底层字符输出
- * @note   将printf输出重定向到USART1，用于调试打印
- *         该函数覆盖syscalls.c中的weak函数__io_putchar
+ * @brief  __io_putchar实现，供printf/newlib调用
+ *         覆盖syscalls.c中的weak定义，重定向到USART1
  * @param  ch 待发送的字符
  * @retval 发送的字符
  */
-int UartDriver_PutChar(int ch)
+int __io_putchar(int ch)
 {
     uint8_t c = (uint8_t)ch;
     (void)HAL_UART_Transmit(&huart1, &c, 1U, HAL_MAX_DELAY);
     return ch;
-}
-
-/**
- * @brief  __io_putchar实现，供printf/newlib调用
- *         覆盖syscalls.c中的weak定义
- */
-int __io_putchar(int ch)
-{
-    return UartDriver_PutChar(ch);
 }

@@ -27,6 +27,7 @@
 #include "uart_driver.h"
 #include "ground_station.h"
 #include <stdio.h>
+#include <string.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -115,15 +116,21 @@ int main(void)
     /* ---- 处理USART1接收数据(QR编号) ---- */
     if (usart1_rx_flag != 0U)
     {
+      uint16_t len1 = usart1_rx_len;
+      uint8_t buf1[USART_RX_BUF_SIZE];
       usart1_rx_flag = 0U;
-      GS_ProcessUart1Rx(usart1_rx_dma_buf, usart1_rx_len);
+      (void)memcpy(buf1, usart1_rx_dma_buf, len1);
+      GS_ProcessUart1Rx(buf1, len1);
     }
 
     /* ---- 处理USART2接收数据(命令帧) ---- */
     if (usart2_rx_flag != 0U)
     {
+      uint16_t len2 = usart2_rx_len;
+      uint8_t buf2[USART_RX_BUF_SIZE];
       usart2_rx_flag = 0U;
-      GS_ProcessUart2Rx(usart2_rx_dma_buf, usart2_rx_len);
+      (void)memcpy(buf2, usart2_rx_dma_buf, len2);
+      GS_ProcessUart2Rx(buf2, len2);
     }
   }
   /* USER CODE END 3 */

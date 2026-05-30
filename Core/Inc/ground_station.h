@@ -30,12 +30,10 @@ extern "C" {
  *        QR编号(id)是动态分配的,坐标由路径决定
  */
 typedef struct {
-    uint8_t  index;     /**< 位置序号 (0~23, 按接收顺序固定) */
-    uint8_t  id;        /**< QR编号 (1~24, 由USART1接收) */
+    uint8_t  id;        /**< QR编号 (1~24, 由USART1接收, 0=未分配) */
     int16_t  x;         /**< X坐标 (单位: cm) */
     int16_t  y;         /**< Y坐标 (单位: cm) */
     int16_t  z;         /**< Z坐标 (单位: cm) */
-    uint8_t  valid;     /**< 有效标志: 0=空, 1=已分配QR编号 */
 } QR_Point_t;
 
 /**
@@ -57,6 +55,7 @@ typedef struct {
     /* USART2 命令接收解析 */
     uint8_t     cmd_buf[GS_CMD_FRAME_SIZE]; /**< 命令接收缓冲区 */
     uint8_t     cmd_idx;                    /**< 命令缓冲区索引 */
+    uint32_t    cmd_last_tick;              /**< 上次收到命令字节的时间戳(ms) */
 } GroundStation_t;
 
 /* ==================== 函数接口 ==================== */
